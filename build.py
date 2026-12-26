@@ -46,7 +46,7 @@ destination = root/'releases'
 if release:
     destination = destination/'github'
 out = destination/f'{name}-{version}.vsix'
-out.parent.mkdir(exist_ok=True)
+out.parent.mkdir(parents=True,exist_ok=True)
 with ZipFile(out,'w',ZIP_DEFLATED) as z:
     z.writestr('[Content_Types].xml',types)
     z.writestr('extension.vsixmanifest',manifest)
@@ -63,4 +63,4 @@ with ZipFile(out) as z:
     assert json.loads(z.read('extension/package.json')) == p
     assert ET.fromstring(z.read('extension.vsixmanifest')).find('.//{*}Identity').get('Version') == version
     assert 'extension/'+p['main'].removeprefix('./') in z.namelist()
-print(out, out.stat().st_size)
+print(out.relative_to(root), out.stat().st_size)
