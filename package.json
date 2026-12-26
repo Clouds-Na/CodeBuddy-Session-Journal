@@ -3,7 +3,7 @@
   "displayName": "会话拾记 · CodeBuddy",
   "publisher": "local-journal",
   "description": "自动将 CodeBuddy IDE 会话记录为本地 Markdown，支持增量续写、完整性检查、备份修复和 Token 用量统计。",
-  "version": "1.1.0",
+  "version": "2.3.0",
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -15,6 +15,7 @@
     "onStartupFinished",
     "onCommand:journal.open",
     "onCommand:journal.check",
+    "onCommand:journal.projectUsage",
     "onCommand:journal.menu"
   ],
   "categories": [
@@ -29,6 +30,10 @@
       {
         "command": "journal.check",
         "title": "会话拾记：检查日志完整性"
+      },
+      {
+        "command": "journal.projectUsage",
+        "title": "会话拾记：查看项目用量"
       },
       {
         "command": "journal.menu",

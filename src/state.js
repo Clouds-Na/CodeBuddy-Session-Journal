@@ -66,8 +66,9 @@ async function store(root,active=()=>true) {
       const handle=await fs.open(file,'r')
       let data
       try {data=JSON.parse(await handle.readFile('utf8'))} finally {await handle.close()}
-      if (!safeName(data?.name) || !data.outputs || !Number.isSafeInteger(data.footerBytes) ||
-          data.footerBytes<0 || data.footerBytes>data.outputs[1]?.size) throw Error('状态格式异常：'+file)
+      const offset=data?.summaryOffset ?? data?.footerBytes
+      if (!safeName(data?.name) || !data.outputs || !Number.isSafeInteger(offset) ||
+          offset<0 || offset>data.outputs[1]?.size) throw Error('状态格式异常：'+file)
       return data
     }
   }

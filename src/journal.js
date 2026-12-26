@@ -40,8 +40,9 @@ function extract(row) {
   return lines.join('\n\n')
 }
 
-async function parse(stream, recent={}) {
+async function parse(stream, recent={},onUsage) {
   const messages = [], groups = new Map(), seen = new Set(recent.ids), seenUsage = new Set(recent.usageIds)
+  const forkMarkers = []
   let title, customTitle, cwd
   let invalid = 0, unknown = 0, unmatched = 0
   const input = readline.createInterface({input:stream,crlfDelay:Infinity})
@@ -51,6 +52,10 @@ async function parse(stream, recent={}) {
     try { r = JSON.parse(line.replace(/^\uFEFF/,'')) } catch { invalid++; continue }
     if (!r || typeof r !== 'object') { invalid++; continue }
     if (!cwd && typeof r.cwd === 'string' && r.cwd) cwd = r.cwd
+    // Record a boundary in visible messages, not JSONL lines or model calls.
+    if (r.type==='session-meta' && r.meta && Object.hasOwn(r.meta,'forkedFrom')) {
+      forkMarkers.push({parentId:r.meta.forkedFrom,index:messages.length})
+    }
     // Title events can reuse the same ID across edits. Process before deduplication.
     if (r.type === 'custom-title') {
       const manual = r.customTitle ?? r.title ?? r.data?.customTitle ?? r.data?.title
@@ -62,6 +67,9 @@ async function parse(stream, recent={}) {
       if (value) title = value.trim()
       continue
     }
+    // Inspect duplicate usage before the normal event and message filters.
+    if (onUsage && r.providerData?.rawUsage && (r.type==='message'||r.type==='function_call'))
+      onUsage(r.providerData)
     if (r.id && seen.has(r.id)) continue
     if (r.id) seen.add(r.id)
     const d = r.providerData || {}, key = d.conversationRequestId
@@ -93,7 +101,7 @@ async function parse(stream, recent={}) {
   const calls = rounds.flatMap(g=>g.calls)
   const recentKeys = new Set(recent.keys)
   const keys = [...groups.keys()]
-  return {messages,warnings,unknown,hasTitleEvent:title!==undefined || customTitle!==undefined,
+  return {messages,forkMarkers,warnings,unknown,hasTitleEvent:title!==undefined || customTitle!==undefined,
     overlap:keys.some(k=>recentKeys.has(k)),
     recent:{ids:[...seen].slice(-128),usageIds:[...seenUsage].slice(-128),
       keys:[...recentKeys,...keys].slice(-64)},usage:sum(calls),title:customTitle || title,cwd,invalid,count:calls.length,
@@ -116,7 +124,7 @@ function markdown(log) {
   return parts.join('\n\n')+'\n'
 }
 
-function read(file,start=0,recent) {
-  return parse(fs.createReadStream(file,{encoding:'utf8',start}),recent)
+function read(file,start=0,recent,onUsage) {
+  return parse(fs.createReadStream(file,{encoding:'utf8',start}),recent,onUsage)
 }
-module.exports = {read,parse,markdown,sum}
+module.exports = {read,parse,markdown,sum,fields}

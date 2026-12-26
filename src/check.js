@@ -3,7 +3,7 @@ const path=require('node:path')
 const fs=require('node:fs/promises')
 const {read}=require('./journal')
 const {store,identity}=require('./state')
-const {documents,titleOf,sessionKey,projectName,fold}=require('./auto')
+const {staleName,readForSync,documents,forkLayout,titleOf,sessionKey,projectName,fold}=require('./auto')
 
 const uncertain=reason=>({status:'无法确认',reason})
 const normalize=text=>text.replace(/\r\n?/g,'\n')
@@ -75,7 +75,7 @@ async function inspect({root,file,library,dirty=()=>false}) {
     const {data,local,before,source}=match
     if(data.pending) return uncertain('上一次写入尚未确认完成。请稍后重试，保留原文件。')
     const sourceStamp=await signature(source)
-    const [log,actual]=await Promise.all([read(source),fs.readFile(file,'utf8')])
+    const [log,actual]=await Promise.all([data.usageFormat===2?readForSync(source):read(source),fs.readFile(file,'utf8')])
     if(dirty() || mdStamp!==await signature(file) || sourceStamp!==await signature(source) ||
        before!==await signature(local)) return uncertain('检查期间文件发生变化，请等写入完成后重试。')
     if(log.cwd && !same(log.cwd,root)) return uncertain('源记录所属项目与当前项目不同。')
@@ -85,8 +85,15 @@ async function inspect({root,file,library,dirty=()=>false}) {
       return uncertain('没有可核对的已完成对话，或 AI 仍在回复。请等待本轮结束。')
     if(turns<data.cursor?.turns || Number(sourceStamp.split(':')[2])<data.cursor?.offset)
       return uncertain('原始记录比上次保存时更短，可能已被截断。请保留现有日志。')
+    if(log.hasTitleEvent && !log.title && staleName(data))
+      return uncertain('清空标题后旧文件名尚未同步，请在该会话续聊一轮后重新检查。')
     const title=log.title ? titleOf(log) : data.name
-    const [expected,usage]=documents(log,title)
+    let layout
+    if(data.format===2) {
+      try {layout=forkLayout(log,path.basename(source,'.jsonl'),data.forkDigest)}
+      catch(e) {return uncertain(e.message)}
+    }
+    const [expected,usage]=documents(log,title,layout)
     const result={...compare(expected,actual),turns,warnings:log.warnings}
     if(result.differences.length) {
       const snapshot={...match,root,file,expected,actual,sourceStamp,mdStamp}

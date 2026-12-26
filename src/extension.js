@@ -3,7 +3,8 @@ const vscode = require('vscode')
 const path = require('node:path')
 const fs = require('node:fs/promises')
 const crypto = require('node:crypto')
-const {read,markdown} = require('./journal')
+const {markdown} = require('./journal')
+const {readPreview,related,inLibrary,bookmark,destination}=require('./fork')
 const render = require('./view')
 const {numberMessages,select}=require('./export')
 const ui = vscode.window
@@ -21,15 +22,7 @@ async function choose() {
   const project = await ui.showQuickPick(dirs.filter(d=>d.isDirectory()).map(d=>d.name).sort(),{title:'选择项目',placeHolder:'输入项目名筛选'})
   if (!project) return
   const folder = path.join(root,project)
-  const sessions = []
-  for (const entry of await fs.readdir(folder,{withFileTypes:true})) {
-    if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue
-    const file = path.join(folder,entry.name)
-    const stat = await fs.stat(file).catch(()=>null)
-    if (stat?.size) sessions.push({file,time:stat.mtimeMs,label:stat.mtime.toLocaleString('zh-CN'),description:entry.name})
-  }
-  if (!sessions.length) return void ui.showInformationMessage('此项目暂无非空的会话记录。')
-  return (await ui.showQuickPick(sessions.sort((a,b)=>b.time-a.time),{title:'选择会话 · 按最后修改时间排序',matchOnDescription:true}))?.file
+  return require('./history').chooseSession(ui,folder)
 }
 
 async function saveSelection(body) {
@@ -47,58 +40,125 @@ async function saveSelection(body) {
   ui.showInformationMessage('已另存 Markdown 选段。分享前请检查敏感信息。')
 }
 
-async function open(source) {
-  const file = source || await choose()
+async function open(source,library=path.join(require('node:os').homedir(),'.codebuddy','projects')) {
+  let file = source || await choose()
   if (!file) return
-  const log = await read(file)
+  const log = await readPreview(file)
   if (!log.messages.length) return void ui.showWarningMessage('未读取到可展示的会话正文，请检查文件格式。')
   const panel = ui.createWebviewPanel('journal.session','会话拾记',vscode.ViewColumn.Active,{enableScripts:true,localResourceRoots:[]})
-  let snapshot,rows,revision=0
-  function update(next) {
-    const title = next.title || next.messages.find(m=>m.role==='user')?.body.split('\n')[0].slice(0,60) || '会话记录'
-    snapshot=next
-    rows=numberMessages(next.messages)
-    panel.webview.html=render(next,title,crypto.randomBytes(18).toString('hex'),rows,++revision)
+  const available=inLibrary(file,library)
+  async function readLabels(source) {
+    if(!available) return
+    return require('./identity').projectIds(source).catch(()=>undefined)
   }
+  let snapshot,rows,revision=0,loading,disposed=false,sequence=0
+  const history=[]
+  let targets=new Map()
+  panel.onDidDispose?.(()=>{disposed=true})
+  function update(next,source,labels,position,marked=false,depth=history.length) {
+    const title = next.title || next.messages.find(m=>m.role==='user')?.body.split('\n')[0].slice(0,60) || '会话记录'
+    if(labels) next.branch.labels=labels
+    const numbered=numberMessages(next.messages)
+    const html=render(next,title,crypto.randomBytes(18).toString('hex'),numbered,revision+1,available,
+      {back:depth>0,position,marked})
+    file=source
+    snapshot=next
+    rows=numbered
+    revision++
+    targets.clear()
+    const short=labels?.get(next.branch.id)
+    panel.title='会话拾记 · '+title.slice(0,36)+(short?' · '+short:'')
+    panel.webview.html=html
+  }
+
+  function location(input) {
+    // Pass only bounded numbers and booleans back into the next page.
+    const turn=Number.isSafeInteger(input?.turn)?Math.min(rows.at(-1).turn,Math.max(0,input.turn)):0
+    const offset=Number.isFinite(input?.offset)?Math.max(-1e7,Math.min(input.offset,1e7)):0
+    return {turn,offset,expanded:input?.expanded===true}
+  }
+
+  async function navigate(action) {
+    const back=action.type==='back',refresh=action.type==='refresh'
+    const target=back?history.at(-1):targets.get(action.id)
+    if(!refresh && (!available || !target)) return
+    const ticket=++sequence
+    const active=()=>!disposed && ticket===sequence
+    try {
+      const {next,source}=refresh?{next:await readPreview(file),source:file}:
+        await destination(file,snapshot,library,target)
+      const labels=await readLabels(source)
+      if(!active()) return
+      if(!next.messages.length) return ui.showWarningMessage('未读到正文，保留之前的预览。')
+      let position=location(action.position)
+      let previous
+      if(back) position=target.position
+      else if(!refresh) {
+        previous={...bookmark(snapshot.branch.id,snapshot),position}
+        const parent=target.group==='parent'
+        const empty=!parent && !next.branch.added
+        position={turn:target.point+(parent||empty?0:1),offset:0,empty}
+      }
+      update(next,source,labels,position,!!previous,history.length+(back?-1:previous?1:0))
+      if(back) history.pop()
+      if(previous) {
+        history.push(previous)
+        if(history.length>50) history.shift()
+      }
+    } catch {
+      if(active()) ui.showWarningMessage('会话已变化或无法读取，保留当前预览。请刷新后重试。')
+    }
+  }
+
   panel.webview.onDidReceiveMessage(async action=>{
     try {
-      if (action && typeof action==='object') {
-        if(action.revision!==revision || !['estimate','copySelection','saveSelection','users'].includes(action.type)) return
-        const options=action.type==='users'?{mode:'all',role:'user'}:action.options
-        let result
-        try {result=select(snapshot,rows,options)}
-        catch(e) {
-          if(action.type!=='estimate') throw e
-          return panel.webview.postMessage({revision,seq:action.seq,error:e.message})
-        }
-        if(action.type==='estimate') return panel.webview.postMessage({revision,seq:action.seq,summary:result.summary})
-        if(action.type==='saveSelection') return await saveSelection(result.body)
-        await vscode.env.clipboard.writeText(result.body)
-        const what=action.type==='users'?'条用户发言':'条消息'
-        ui.showInformationMessage('已复制 '+result.summary.messages+' '+what+'，保留原轮号。分享前请检查敏感信息。')
+      if(disposed || !action || action.revision!==revision) return
+      const {type}=action
+      if(['jump','back','refresh'].includes(type)) return await navigate(action)
+      if(type==='related') {
+        if(!available || loading===revision) return
+        const version=loading=revision
+        const cancelled=()=>disposed || version!==revision
+        const reply={type:'related',revision}
+        const links=new Map()
+        try {
+          reply.data=await related(file,snapshot,library,cancelled,links)
+          if(!cancelled()) targets=links
+        } catch {reply.error='会话已变化或无法读取，请刷新预览后重试。'}
+        finally {if(loading===version) loading=undefined}
+        if(!cancelled()) await panel.webview.postMessage(reply)
         return
       }
-      if (action==='pick') return await open()
-      if (action==='refresh') {
-        const next = await read(file)
-        if (next.messages.length) update(next)
-        else ui.showWarningMessage('本次未读到正文，保留之前的预览。')
-      }
-      if (action==='copy') {
+      if(type==='pick') return await open()
+      if(type==='copy') {
         await vscode.env.clipboard.writeText(markdown(snapshot))
-        ui.showInformationMessage('已复制 Markdown 正文。分享前请检查敏感信息。')
+        return ui.showInformationMessage('已复制 Markdown 正文。分享前请检查敏感信息。')
       }
-      if (action==='save') {
+      if(type==='save') {
         const body = markdown(snapshot)
         const uri = await ui.showSaveDialog({filters:{Markdown:['md']},saveLabel:'保存会话'})
-        if (!uri) return
+        if (!uri || disposed || action.revision!==revision) return
         if (!uri.path.toLowerCase().endsWith('.md')) throw Error('请选择 .md 文件。')
         await vscode.workspace.fs.writeFile(uri,Buffer.from(body,'utf8'))
-        ui.showInformationMessage('会话已保存。分享前请检查敏感信息。')
+        return ui.showInformationMessage('会话已保存。分享前请检查敏感信息。')
       }
+      if(!['estimate','copySelection','saveSelection','users'].includes(type)) return
+      const options=type==='users'?{mode:'all',role:'user'}:action.options
+      let result
+      try {result=select(snapshot,rows,options)}
+      catch(e) {
+        if(type!=='estimate') throw e
+        return panel.webview.postMessage({revision,seq:action.seq,error:e.message})
+      }
+      if(type==='estimate') return panel.webview.postMessage({revision,seq:action.seq,summary:result.summary})
+      if(type==='saveSelection') return await saveSelection(result.body)
+      await vscode.env.clipboard.writeText(result.body)
+      const what=type==='users'?'条用户发言':'条消息'
+      ui.showInformationMessage('已复制 '+result.summary.messages+' '+what+'，保留原轮号。分享前请检查敏感信息。')
     } catch(e){message(e)}
   })
-  update(log)
+  const labels=await readLabels(file)
+  if(!disposed) update(log,file,labels)
 }
 function logTarget(uri) {
   if (uri?.scheme!=='file' || !uri.fsPath) return
@@ -215,6 +275,8 @@ exports.activate = context=>{
   }),ws.onDidCloseTextDocument(d=>comparisons.delete(d.uri.toString())))
   const {signal}=require('./status').start(vscode,context,undefined,open)
   context.subscriptions.push(
+    vscode.commands.registerCommand('journal.projectUsage',()=>require('./projectView').openProject(
+      vscode,path.join(require('node:os').homedir(),'.codebuddy','projects')).catch(message)),
     vscode.commands.registerCommand('journal.check',uri=>check(uri,signal).catch(message)),
     vscode.commands.registerCommand('journal.open',()=>open().catch(message)))
   require('./auto').start(vscode,context,signal)

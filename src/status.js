@@ -3,6 +3,7 @@ const path=require('node:path')
 const os=require('node:os')
 const {activeId,locate,details}=require('./session')
 const {fold}=require('./auto')
+const {projectIds}=require('./identity')
 
 const num=v=>Number.isFinite(v)?v.toLocaleString('zh-CN',{maximumFractionDigits:6}):'未知'
 function display(s,enabled,activity,review) {
@@ -20,8 +21,9 @@ function display(s,enabled,activity,review) {
   const lines=['会话拾记 · '+label]
   if(s.recent) lines.push('无法识别当前会话，以下为最近同步的会话。')
   if(s.root) lines.push('项目  '+path.basename(s.root))
+  if(s.id) lines.push('会话 ID  '+s.id)
   if(s.data) {
-    lines.push((s.recent?'最近同步':'当前会话')+'  '+s.data.title)
+    lines.push((s.recent?'最近同步':'当前会话')+'  '+s.data.title+(s.short && s.short!==s.id?' · '+s.short:''))
     if(c) lines.push('已记录  '+num(c.turns)+' 轮','累计 Token  '+num(u.total_tokens),
       '累计积分  '+num(u.credit),'缓存命中率  '+rate)
     if(c?.partial) lines.push('用量记录不完整，仅汇总可用数据。')
@@ -90,6 +92,9 @@ function start(vscode,context,library=path.join(os.homedir(),'.codebuddy','proje
         if(hit.key) {
           try {next=await details(hit)}
           catch {next={...hit,reason:'状态读取失败'}}
+          next.id=path.basename(hit.source,'.jsonl')
+          const labels=await projectIds(hit.source).catch(()=>null)
+          next.short=labels?.get(next.id)||next.id
           if(fallback) next.recent=true
         } else next=hit
       } else next={reason}
@@ -125,13 +130,15 @@ function start(vscode,context,library=path.join(os.homedir(),'.codebuddy','proje
       add('check','检查日志完整性')
     }
     add('history','查看历史会话')
+    add('project','查看项目用量')
     add('toggle',enabled()?'暂停自动记录（所有项目）':'恢复自动记录（所有项目）')
     add('settings','打开插件设置')
-    const choice=await ui.showQuickPick(choices,{title:'会话拾记 · '+(target.data?.title||target.reason||'快捷操作')})
+    const choice=await ui.showQuickPick(choices,{title:'会话拾记 · '+(target.data?.title||target.reason||'快捷操作')+(target.short?' · '+target.short:'')})
     if(!choice) return
     const run=(...args)=>vscode.commands.executeCommand(...args)
     switch(choice.id) {
       case 'history':return run('journal.open')
+      case 'project':return run('journal.projectUsage')
       case 'toggle':
         await ws.getConfiguration('journal').update('autoSave',!wasEnabled,vscode.ConfigurationTarget.Global)
         return refresh()
