@@ -5,6 +5,7 @@ const fs = require('node:fs/promises')
 const crypto = require('node:crypto')
 const {read,markdown} = require('./journal')
 const render = require('./view')
+const {numberMessages,select}=require('./export')
 const ui = vscode.window
 const message = e=>ui.showErrorMessage('会话拾记 · '+e.message)
 
@@ -31,20 +32,52 @@ async function choose() {
   return (await ui.showQuickPick(sessions.sort((a,b)=>b.time-a.time),{title:'选择会话 · 按最后修改时间排序',matchOnDescription:true}))?.file
 }
 
-async function open() {
-  const file = await choose()
+async function saveSelection(body) {
+  const uri=await ui.showSaveDialog({filters:{Markdown:['md']},saveLabel:'另存选段'})
+  if(!uri) return
+  if(uri.scheme!=='file'||path.extname(uri.fsPath).toLowerCase()!=='.md')
+    throw Error('请使用本地 Markdown 文件。')
+  const dir=await fs.realpath(path.dirname(uri.fsPath))
+  if(dir.split(path.sep).includes('会话日志')) throw Error('请将选段保存到自动日志目录以外。')
+  try {await fs.writeFile(uri.fsPath,body,{flag:'wx',mode:0o600})}
+  catch(e) {
+    if(e.code==='EEXIST') throw Error('文件已存在，请选择新文件名。')
+    throw e
+  }
+  ui.showInformationMessage('已另存 Markdown 选段。分享前请检查敏感信息。')
+}
+
+async function open(source) {
+  const file = source || await choose()
   if (!file) return
   const log = await read(file)
   if (!log.messages.length) return void ui.showWarningMessage('未读取到可展示的会话正文，请检查文件格式。')
   const panel = ui.createWebviewPanel('journal.session','会话拾记',vscode.ViewColumn.Active,{enableScripts:true,localResourceRoots:[]})
-  let snapshot = log
+  let snapshot,rows,revision=0
   function update(next) {
     const title = next.title || next.messages.find(m=>m.role==='user')?.body.split('\n')[0].slice(0,60) || '会话记录'
-    panel.webview.html = render(next,title,crypto.randomBytes(18).toString('hex'))
-    snapshot = next
+    snapshot=next
+    rows=numberMessages(next.messages)
+    panel.webview.html=render(next,title,crypto.randomBytes(18).toString('hex'),rows,++revision)
   }
   panel.webview.onDidReceiveMessage(async action=>{
     try {
+      if (action && typeof action==='object') {
+        if(action.revision!==revision || !['estimate','copySelection','saveSelection','users'].includes(action.type)) return
+        const options=action.type==='users'?{mode:'all',role:'user'}:action.options
+        let result
+        try {result=select(snapshot,rows,options)}
+        catch(e) {
+          if(action.type!=='estimate') throw e
+          return panel.webview.postMessage({revision,seq:action.seq,error:e.message})
+        }
+        if(action.type==='estimate') return panel.webview.postMessage({revision,seq:action.seq,summary:result.summary})
+        if(action.type==='saveSelection') return await saveSelection(result.body)
+        await vscode.env.clipboard.writeText(result.body)
+        const what=action.type==='users'?'条用户发言':'条消息'
+        ui.showInformationMessage('已复制 '+result.summary.messages+' '+what+'，保留原轮号。分享前请检查敏感信息。')
+        return
+      }
       if (action==='pick') return await open()
       if (action==='refresh') {
         const next = await read(file)
@@ -180,7 +213,7 @@ exports.activate = context=>{
   context.subscriptions.push(ws.registerTextDocumentContentProvider('journal-compare',{
     provideTextDocumentContent:uri=>comparisons.get(uri.toString())
   }),ws.onDidCloseTextDocument(d=>comparisons.delete(d.uri.toString())))
-  const {signal}=require('./status').start(vscode,context)
+  const {signal}=require('./status').start(vscode,context,undefined,open)
   context.subscriptions.push(
     vscode.commands.registerCommand('journal.check',uri=>check(uri,signal).catch(message)),
     vscode.commands.registerCommand('journal.open',()=>open().catch(message)))

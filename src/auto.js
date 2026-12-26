@@ -4,6 +4,7 @@ const path = require('node:path')
 const {createHash,randomUUID} = require('node:crypto')
 const {read} = require('./journal')
 const inc = require('./increment')
+const {numberMessages}=require('./export')
 const {store,exclusive} = require('./state')
 const hash = text=>createHash('sha256').update(text).digest('hex')
 const fold = s=>process.platform==='win32'?s.toLowerCase():s
@@ -20,8 +21,8 @@ function titleOf(log) {
 
 function bodyLines(log,i=0) {
   const body=[]
-  for (const m of log.messages) {
-    if (m.role==='user' || !i) body.push('## 第 '+(++i)+' 轮')
+  for (const {message:m,turn,first} of numberMessages(log.messages,i)) {
+    if (first) body.push('## 第 '+turn+' 轮')
     body.push(m.role==='user'?'### 用户':'### AI',m.body)
   }
   return body

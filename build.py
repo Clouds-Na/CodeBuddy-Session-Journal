@@ -39,7 +39,7 @@ with ZipFile(out,'w',ZIP_DEFLATED) as z:
     z.writestr('[Content_Types].xml',types)
     z.writestr('extension.vsixmanifest',manifest)
     z.write(root/'LICENSE','extension/LICENSE.txt')
-    for file in ['package.json','README.md','src/extension.js','src/journal.js','src/view.js','src/auto.js','src/increment.js','src/state.js','src/check.js','src/repair.js','src/session.js','src/status.js']:
+    for file in ['package.json','README.md','src/extension.js','src/journal.js','src/view.js','src/auto.js','src/increment.js','src/state.js','src/check.js','src/repair.js','src/session.js','src/status.js','src/export.js']:
         z.write(root/file,'extension/'+file)
 with ZipFile(out) as z:
     assert z.testzip() is None

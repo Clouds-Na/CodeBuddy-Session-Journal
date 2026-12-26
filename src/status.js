@@ -34,7 +34,7 @@ function display(s,enabled,activity,review) {
   return {text,tooltip:lines.join('\n')}
 }
 
-function start(vscode,context,library=path.join(os.homedir(),'.codebuddy','projects')) {
+function start(vscode,context,library=path.join(os.homedir(),'.codebuddy','projects'),preview) {
   const ws=vscode.workspace,ui=vscode.window
   const item=ui.createStatusBarItem(vscode.StatusBarAlignment.Right,30)
   item.name='会话拾记'
@@ -117,6 +117,7 @@ function start(vscode,context,library=path.join(os.homedir(),'.codebuddy','proje
     const choices=[]
     const add=(id,label)=>choices.push({id,label})
     const prefix=target.recent?'最近同步的':'当前'
+    if(target.source && preview) add('preview','预览与导出'+prefix+'会话')
     if(target.files?.[0]) add('body','打开'+prefix+'会话日志')
     if(target.files?.[1]) add('stats','打开'+prefix+' Token 消费记录')
     if(target.files?.[0]) {
@@ -140,6 +141,7 @@ function start(vscode,context,library=path.join(os.homedir(),'.codebuddy','proje
     if(current.key!==target.key || current.recent!==target.recent ||
         current.files?.[0]!==target.files[0] || current.files?.[1]!==target.files[1])
       return ui.showWarningMessage('会话或文件已经变化，请重新打开快捷菜单。')
+    if(choice.id==='preview') return preview(target.source)
     const uri=vscode.Uri.file(target.files[choice.id==='stats'?1:0])
     if(choice.id==='check') return run('journal.check',uri)
     if(choice.id==='folder') return run('revealFileInOS',uri)

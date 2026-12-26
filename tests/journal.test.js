@@ -36,12 +36,13 @@ test('同一调用只统计一次，零积分有效',async()=>{
  assert.equal(l.usage.total_tokens,null)
 })
 
-test('模拟编辑器打开、复制、导出与刷新',async()=>{
+test('模拟编辑器打开、复制、导出与刷新',async t=>{
  const fs=require('node:fs')
  const vm=require('node:vm')
  const local=require('node:module').createRequire(require.resolve('../src/extension'))
  let open,action,clip,saved
- const webview={onDidReceiveMessage(fn){action=fn}}
+ let reply
+ const webview={onDidReceiveMessage(fn){action=fn},postMessage(m){reply=m}}
  const errors=[]
  const vscode={
    StatusBarAlignment:{Right:1},ViewColumn:{Active:1},
@@ -66,7 +67,34 @@ test('模拟编辑器打开、复制、导出与刷新',async()=>{
  await action('save')
  assert.equal(clip,fs.readFileSync('examples/会话示例.md','utf8'))
  assert.equal(saved,clip)
+ const options={mode:'range',from:2,to:2,role:'user'}
+ const send=(type,opts=options)=>action({type,revision:1,seq:3,options:opts})
+ await send('estimate')
+ assert.equal(reply.summary.messages,1)
+ assert.equal(reply.seq,3)
+ await send('copySelection')
+ assert.match(clip,/第 2 轮/)
+ assert.doesNotMatch(clip,/第 1 轮|好的，从/)
+ assert.equal(reply.summary.characters,[...clip].length)
+ const tmp=fs.mkdtempSync(pathAuto.join(__dirname,'case-'))
+ t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}))
+ const output=pathAuto.join(tmp,'选段.md')
+ vscode.window.showSaveDialog=async()=>({scheme:'file',fsPath:output})
+ await send('saveSelection')
+ assert.equal(fs.readFileSync(output,'utf8'),clip)
+ await send('saveSelection')
+ assert.match(errors.pop(),/已存在/)
+ const current=clip
+ await send('copySelection',{...options,from:3})
+ assert.equal(current,clip)
+ assert.match(errors.pop(),/整数/)
+ await send('users')
+ assert.match(clip,/第 1 轮[\s\S]*第 2 轮/)
+ assert.doesNotMatch(clip,/好的，从/)
+ const original=clip
  await action('refresh')
+ await send('copySelection')
+ assert.equal(clip,original)
  assert.ok(webview.html.includes('第 4 章'))
  assert.deepEqual(errors,[])
 })
@@ -691,7 +719,7 @@ test('R19 报告按钮串联原生差异、另存、确认和复检',async t=>{
   assert.equal(await fsAuto.readFile(f.file,'utf8'),expected)
 })
 
-async function statusFixture(t) {
+async function statusFixture(t,preview) {
   const f=await fixture(t)
   await f.append('a',title,...turn(1))
   await f.append('b',{...title,title:'另一个会话'},...turn(1),...turn(2))
@@ -719,7 +747,7 @@ async function statusFixture(t) {
       showQuickPick:items=>{if(mock.switchTo) mock.id=mock.switchTo;return items.find(i=>i.id===mock.pick)},
       showWarningMessage:m=>mock.warnings.push(m)}
   }
-  const bar=require('../src/status').start(api,ctx,f.library)
+  const bar=require('../src/status').start(api,ctx,f.library,preview)
   t.after(()=>ctx.subscriptions.forEach(s=>s?.dispose()))
   await bar.refresh()
   return {...f,mock,item,bar,api}
@@ -811,4 +839,102 @@ test('R21 状态事件顺序，只有成功提交后才通知已同步',async t=
   assert.deepEqual(events.slice(0,4),[['忙碌','正在初始化'],['同步',''],['忙碌','正在同步'],['同步','']])
   assert.equal(events.at(-1)[0],'错误')
   assert.equal(events.filter(x=>x[0]==='同步').length,2)
+})
+
+const {numberMessages,estimate,select}=require('../src/export')
+test('R12 1000 轮连续区间和最近 N 轮，原轮号不变，超过总轮数自动截取',async()=>{
+  const log=await run(...Array.from({length:1000},(_,i)=>turn(i+1)).flat())
+  const rows=numberMessages(log.messages)
+  for(const role of ['user','assistant','both']) {
+    const last=select(log,rows,{mode:'last',count:50,role})
+    const range=select(log,rows,{mode:'range',from:951,to:1000,role})
+    assert.deepEqual(last,range)
+    assert.equal(last.summary.turns,50)
+    assert.equal(last.summary.messages,role==='both'?100:50)
+    assert.match(last.body,/第 951 轮[\s\S]*第 1000 轮/)
+    assert.doesNotMatch(last.body,/第 950 轮/)
+    assert.equal(select(log,rows,{mode:'last',count:5000,role}).summary.turns,1000)
+  }
+  assert.deepEqual(select(log,rows,{mode:'all',role:'both'}).body,require('../src/auto').documents(log,'会话记录')[0])
+})
+test('R12、R22 重复发言、代码、工具和多段回复，按所选范围重算警告',async()=>{
+  const line='  你好🌱\n~~~md\n## 第 999 轮\n~~~'
+  const question={...ask,content:['<system-reminder>hidden</system-reminder>',line]}
+  const log=await run(question,answer,{...answer,content:'补充'}, {type:'function_call_result',content:'skip'},question)
+  const rows=numberMessages(log.messages)
+  const first=select(log,rows,{mode:'range',from:1,to:1,role:'assistant'})
+  assert.equal(first.summary.messages,2)
+  assert.equal(first.summary.turns,1)
+  assert.match(first.body,/第一答[\s\S]*补充/)
+  assert.doesNotMatch(first.body,/未见到|你好|skip/)
+  const users=select(log,rows,{mode:'all',role:'user'})
+  assert.equal(users.body.split(line).length,3)
+  assert.match(users.body,/未见到/)
+  assert.doesNotMatch(users.body,/hidden|skip|第一答|补充/)
+  assert.throws(()=>select(log,rows,{mode:'last',count:1,role:'assistant'}),/没有该角色/)
+  const odd=await run(answer,ask,answer)
+  const result=select(odd,numberMessages(odd.messages),{mode:'all',role:'user'})
+  assert.match(result.body,/开头可能不完整[\s\S]*第 2 轮/)
+})
+test('R12 不接受反向、越界、非整数、空范围及未知角色',async()=>{
+  const log=await run(ask,answer)
+  const rows=numberMessages(log.messages)
+  for(const count of [NaN,Infinity,0,-5,1.5,'1'])
+    assert.throws(()=>select(log,rows,{mode:'last',count,role:'both'}))
+  for(const [from,to] of [[2,1],[0,1],[1,2],[1.2,1.3]])
+    assert.throws(()=>select(log,rows,{mode:'range',from,to,role:'both'}))
+  assert.throws(()=>select(log,rows,{mode:'all',role:'tool'}))
+  assert.throws(()=>select(log,[],{mode:'all',role:'both'}))
+})
+test('R23 估算按输出字符计算，不读取实际计费用量',async()=>{
+  assert.deepEqual(estimate('你好abcd🌱'),{characters:7,tokens:5})
+  const log=await read('examples/demo.jsonl')
+  const {body,summary}=select(log,numberMessages(log.messages),{mode:'all',role:'both'})
+  assert.equal(summary.characters,[...body].length)
+  assert.equal(summary.tokens,estimate(body).tokens)
+  assert.ok(summary.tokens>0 && summary.tokens<log.usage.total_tokens)
+})
+test('R12 状态栏预览与导出只使用明确匹配的会话',async t=>{
+  let sourceFile
+  const {mock,bar,source}=await statusFixture(t,file=>{sourceFile=file})
+  mock.pick='preview'
+  await bar.menu()
+  assert.equal(await fsAuto.realpath(sourceFile),await fsAuto.realpath(pathAuto.join(source,'a.jsonl')))
+  mock.id='b'
+  await bar.menu()
+  assert.equal(await fsAuto.realpath(sourceFile),await fsAuto.realpath(pathAuto.join(source,'b.jsonl')))
+})
+test('R23 Webview 对话框会忽略过期结果，输入非法时禁用复制及保存',async()=>{
+  const log=await run(...turn(1),...turn(2))
+  const html=render(log,'样例','nonce123')
+  const ids=Object.fromEntries([...html.matchAll(/\bid="([^"]+)"/g)].map(m=>[m[1],{}]))
+  ids.selection.elements={mode:{value:'all'},role:{value:'both'}}
+  ids.exportDialog.showModal=()=>{ids.exportDialog.open=true}
+  let latest,receive
+  require('node:vm').runInNewContext(html.match(/<script nonce="nonce123">([\s\S]+)<\/script>/)[1],{
+    acquireVsCodeApi:()=>({postMessage:m=>{latest=m}}),
+    document:{getElementById:id=>ids[id]},window:{addEventListener:(_,fn)=>{receive=fn}},
+    clearTimeout(){},setTimeout:fn=>fn()
+  })
+  ids.custom.onclick()
+  assert.equal(latest.type,'estimate')
+  const stale=latest
+  ids.selection.elements.mode.value='last'
+  ids.count.valueAsNumber=1
+  ids.selection.oninput()
+  const summary=select(log,numberMessages(log.messages),latest.options).summary
+  receive({data:{...stale,summary}})
+  assert.equal(ids.copySelection.disabled,true)
+  receive({data:{...latest,summary}})
+  assert.match(ids.estimate.textContent,/约 .* Token/)
+  assert.equal(ids.copySelection.disabled,false)
+  ids.copySelection.onclick()
+  assert.equal(latest.type,'copySelection')
+  ids.selection.oninput()
+  receive({data:{...latest,error:'无效范围'}})
+  assert.equal(ids.copySelection.disabled,true)
+  assert.equal(ids.saveSelection.disabled,true)
+  assert.equal(ids.summary.textContent,'无效范围')
+  ids.users.onclick()
+  assert.equal(latest.type,'users')
 })
