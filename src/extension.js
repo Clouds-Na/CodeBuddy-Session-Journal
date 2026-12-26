@@ -1,0 +1,188 @@
+'use strict'
+const vscode = require('vscode')
+const path = require('node:path')
+const fs = require('node:fs/promises')
+const crypto = require('node:crypto')
+const {read,markdown} = require('./journal')
+const render = require('./view')
+const ui = vscode.window
+const message = e=>ui.showErrorMessage('会话拾记 · '+e.message)
+
+async function choose() {
+  const option = await ui.showQuickPick(['从本机 CodeBuddy 会话库选择','打开单个 JSONL 文件'],{title:'会话拾记 · 仅读取所选会话'})
+  if (!option) return
+  if (option.startsWith('打开')) {
+    const result = await ui.showOpenDialog({canSelectMany:false,filters:{'会话文件':['jsonl']}})
+    return result?.[0]?.fsPath
+  }
+  const root = path.join(require('node:os').homedir(),'.codebuddy','projects')
+  const dirs = await fs.readdir(root,{withFileTypes:true})
+  const project = await ui.showQuickPick(dirs.filter(d=>d.isDirectory()).map(d=>d.name).sort(),{title:'选择项目',placeHolder:'输入项目名筛选'})
+  if (!project) return
+  const folder = path.join(root,project)
+  const sessions = []
+  for (const entry of await fs.readdir(folder,{withFileTypes:true})) {
+    if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue
+    const file = path.join(folder,entry.name)
+    const stat = await fs.stat(file).catch(()=>null)
+    if (stat?.size) sessions.push({file,time:stat.mtimeMs,label:stat.mtime.toLocaleString('zh-CN'),description:entry.name})
+  }
+  if (!sessions.length) return void ui.showInformationMessage('此项目暂无非空的会话记录。')
+  return (await ui.showQuickPick(sessions.sort((a,b)=>b.time-a.time),{title:'选择会话 · 按最后修改时间排序',matchOnDescription:true}))?.file
+}
+
+async function open() {
+  const file = await choose()
+  if (!file) return
+  const log = await read(file)
+  if (!log.messages.length) return void ui.showWarningMessage('未读取到可展示的会话正文，请检查文件格式。')
+  const panel = ui.createWebviewPanel('journal.session','会话拾记',vscode.ViewColumn.Active,{enableScripts:true,localResourceRoots:[]})
+  let snapshot = log
+  function update(next) {
+    const title = next.title || next.messages.find(m=>m.role==='user')?.body.split('\n')[0].slice(0,60) || '会话记录'
+    panel.webview.html = render(next,title,crypto.randomBytes(18).toString('hex'))
+    snapshot = next
+  }
+  panel.webview.onDidReceiveMessage(async action=>{
+    try {
+      if (action==='pick') return await open()
+      if (action==='refresh') {
+        const next = await read(file)
+        if (next.messages.length) update(next)
+        else ui.showWarningMessage('本次未读到正文，保留之前的预览。')
+      }
+      if (action==='copy') {
+        await vscode.env.clipboard.writeText(markdown(snapshot))
+        ui.showInformationMessage('已复制 Markdown 正文。分享前请检查敏感信息。')
+      }
+      if (action==='save') {
+        const body = markdown(snapshot)
+        const uri = await ui.showSaveDialog({filters:{Markdown:['md']},saveLabel:'保存会话'})
+        if (!uri) return
+        if (!uri.path.toLowerCase().endsWith('.md')) throw Error('请选择 .md 文件。')
+        await vscode.workspace.fs.writeFile(uri,Buffer.from(body,'utf8'))
+        ui.showInformationMessage('会话已保存。分享前请检查敏感信息。')
+      }
+    } catch(e){message(e)}
+  })
+  update(log)
+}
+function logTarget(uri) {
+  if (uri?.scheme!=='file' || !uri.fsPath) return
+  const project=vscode.workspace.getWorkspaceFolder(uri)
+  if (project?.uri.scheme!=='file') return
+  const {fold}=require('./auto')
+  const root=project.uri.fsPath
+  const file=uri.fsPath
+  if (fold(path.dirname(file))===fold(path.join(root,'会话日志','日志')) && path.extname(file)==='.md')
+    return {root,file}
+}
+
+async function chooseLog(label) {
+  const {identity}=require('./state')
+  const items=[]
+  for (const project of vscode.workspace.workspaceFolders || []) {
+    if (project.uri.scheme!=='file') continue
+    const root=project.uri.fsPath
+    const base=path.join(root,'会话日志'),dir=path.join(base,'日志')
+    if (!await identity(base) || !await identity(dir)) continue
+    for (const entry of await fs.readdir(dir,{withFileTypes:true})) {
+      if (!entry.isFile() || !entry.name.endsWith('.md')) continue
+      items.push({label:entry.name,description:project.name,detail:root,
+        root,file:path.join(dir,entry.name)})
+    }
+  }
+  if (!items.length) {
+    ui.showWarningMessage('当前工作区没有找到会话日志。请打开已生成「会话日志 → 日志」的本地项目。')
+    return
+  }
+  // A preview label is not a file identity, especially in multi-root workspaces.
+  items.sort((a,b)=>Number(b.label===label)-Number(a.label===label) || a.label.localeCompare(b.label,'zh-CN'))
+  return ui.showQuickPick(items,{title:'会话拾记 · 选择要检查的日志',
+    placeHolder:'当前页面未提供日志路径，请按文件名或项目选择',matchOnDescription:true,matchOnDetail:true})
+}
+
+async function check(uri,signal) {
+  const ws=vscode.workspace
+  const tab=ui.tabGroups?.activeTabGroup?.activeTab
+  // A custom Markdown tab can be active while activeTextEditor is stale.
+  const target=logTarget(uri) || logTarget(tab ? tab.input?.uri : ui.activeTextEditor?.document.uri)
+    || await chooseLog(tab?.label)
+  if (!target) return
+  const {root,file}=target
+  const {inspect,report}=require('./check')
+  const {fold}=require('./auto')
+  const dirty=pathName=>ws.textDocuments.some(d=>d.isDirty && d.uri.scheme==='file' && fold(d.uri.fsPath)===fold(pathName))
+  const options={root,file,library:path.join(require('node:os').homedir(),'.codebuddy','projects'),
+    dirty:()=>dirty(file),tableDirty:dirty}
+  const result=await ui.withProgress({
+    location:vscode.ProgressLocation.Notification,title:'会话拾记 · 正在核对 '+path.basename(file)
+  },()=>inspect(options))
+  signal(fold(file),'检查',result.status)
+  const nonce=result.snapshot?crypto.randomBytes(18).toString('hex'):undefined
+  const panel=ui.createWebviewPanel('journal.integrity','完整性检查 · '+result.status,
+    vscode.ViewColumn.Active,{enableScripts:!!nonce,localResourceRoots:[]})
+  panel.webview.html=report(path.basename(file),result,nonce)
+  if (!nonce) return
+  let running=false,finished=false
+  panel.webview.onDidReceiveMessage(async action=>{
+    if(running || finished) return
+    running=true
+    try {
+      const {repair,saveCopy}=require('./repair')
+      if(action==='diff') await showDiff(result.snapshot)
+      if(action==='copy') {
+        const dest=await ui.showSaveDialog({filters:{Markdown:['md']},saveLabel:'另存重建副本',
+          defaultUri:vscode.Uri.file(path.join(root,result.snapshot.data.name+'-重建副本.md'))})
+        if (!dest) return
+        if (dest.scheme!=='file') throw Error('请保存到本地文件。')
+        await saveCopy(dest.fsPath,result.snapshot.expected,root)
+        ui.showInformationMessage('副本已保存，原文件和续写进度未变。')
+      }
+      if(action==='repair' && !result.blocked) {
+        const answer=await repair(options,result,async name=>{
+          const choice=await ui.showWarningMessage('确认替换「'+name+'」的全部正文？',
+            {modal:true,detail:'手写批注将从正文移除。先备份原件至会话日志/.backup，每个会话保留最近 3 份。用量表不变。'},
+            '备份并修复')
+          if(choice==='备份并修复') signal(fold(file),'忙碌','正在修复',{root})
+          return choice==='备份并修复'
+        })
+        if (!answer) return
+        signal(fold(file),'检查',answer.result.status)
+        finished=true
+        panel.title='修复后复检 · '+answer.result.status
+        panel.webview.html=report(path.basename(file),answer.result)
+        const notice=answer.result.status==='一致'?'修复完成，复检一致。':'已写入，请重新检查。'
+        const notify=answer.warning || answer.result.status!=='一致'?ui.showWarningMessage:ui.showInformationMessage
+        if(await notify(notice+answer.warning+' 备份位于 '+answer.backup,'查看备份')==='查看备份')
+          await vscode.commands.executeCommand('revealFileInOS',vscode.Uri.file(answer.backup))
+      }
+    } catch(e){message(e)} finally {if(action==='repair') signal(fold(file),'结束');running=false}
+  })
+}
+
+const comparisons=new Map()
+async function showDiff(s) {
+  const id=crypto.randomUUID()
+  const pair=['当前日志','重建预览'].map(label=>vscode.Uri.from({scheme:'journal-compare',path:'/'+id+'/'+label+'.md'}))
+  comparisons.set(pair[0].toString(),s.actual)
+  comparisons.set(pair[1].toString(),s.expected)
+  try {
+    await vscode.commands.executeCommand('vscode.diff',pair[0],pair[1],s.data.name+' · 当前日志 ↔ 重建预览')
+  } catch(e) {
+    for(const uri of pair) comparisons.delete(uri.toString())
+    throw e
+  }
+}
+
+exports.activate = context=>{
+  const ws=vscode.workspace
+  context.subscriptions.push(ws.registerTextDocumentContentProvider('journal-compare',{
+    provideTextDocumentContent:uri=>comparisons.get(uri.toString())
+  }),ws.onDidCloseTextDocument(d=>comparisons.delete(d.uri.toString())))
+  const {signal}=require('./status').start(vscode,context)
+  context.subscriptions.push(
+    vscode.commands.registerCommand('journal.check',uri=>check(uri,signal).catch(message)),
+    vscode.commands.registerCommand('journal.open',()=>open().catch(message)))
+  require('./auto').start(vscode,context,signal)
+}

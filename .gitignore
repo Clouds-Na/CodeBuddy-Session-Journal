@@ -1,0 +1,21 @@
+# Private project data and local handoff
+/会话日志/
+/项目手册.md
+**/.state/
+**/.backup/
+*.jsonl
+!/examples/demo.jsonl
+.env
+.env.*
+*.log
+*.tmp
+*.vsix
+/releases/
+/tests/case-*/
+/.r*-*/
+.vscode/
+node_modules/
+__pycache__/
+.DS_Store
+Thumbs.db
+/examples/预览.html

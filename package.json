@@ -1,0 +1,85 @@
+{
+  "name": "codebuddy-session-journal",
+  "displayName": "会话拾记 · CodeBuddy",
+  "publisher": "local-journal",
+  "description": "自动将 CodeBuddy IDE 会话记录为本地 Markdown，支持增量续写、完整性检查、备份修复和 Token 用量统计。",
+  "version": "1.0.0",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "main": "./src/extension.js",
+  "extensionKind": [
+    "ui"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onCommand:journal.open",
+    "onCommand:journal.check",
+    "onCommand:journal.menu"
+  ],
+  "categories": [
+    "Other"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "journal.open",
+        "title": "会话拾记：打开 CodeBuddy 会话日志"
+      },
+      {
+        "command": "journal.check",
+        "title": "会话拾记：检查日志完整性"
+      },
+      {
+        "command": "journal.menu",
+        "title": "会话拾记：打开快捷菜单"
+      }
+    ],
+    "configuration": {
+      "title": "会话拾记",
+      "properties": {
+        "journal.autoSave": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "自动将新的对话轮次保存到当前本地项目的会话日志目录。"
+        }
+      }
+    },
+    "menus": {
+      "explorer/context": [
+        {
+          "command": "journal.check",
+          "when": "resourceScheme == file && resourceExtname == .md && resourcePath =~ /[\\\\\\/]会话日志[\\\\\\/]日志[\\\\\\/][^\\\\\\/]+\\.md$/i",
+          "group": "navigation@6"
+        }
+      ],
+      "editor/title/context": [
+        {
+          "command": "journal.check",
+          "when": "resourceScheme == file && resourceExtname == .md && resourcePath =~ /[\\\\\\/]会话日志[\\\\\\/]日志[\\\\\\/][^\\\\\\/]+\\.md$/i",
+          "group": "navigation@6"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "test": "node --test tests/journal.test.js",
+    "package": "python -I -B build.py"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
+  "author": "Clouds-Na",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Clouds-Na/CodeBuddy-Session-Journal.git"
+  },
+  "homepage": "https://github.com/Clouds-Na/CodeBuddy-Session-Journal",
+  "bugs": {
+    "url": "https://github.com/Clouds-Na/CodeBuddy-Session-Journal/issues"
+  }
+}
