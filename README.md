@@ -2,15 +2,27 @@
 
 把 CodeBuddy IDE 里的多轮对话自动保存为项目内的 Markdown。换一个 AI 继续开发时，直接把这份日志交给它，最初的需求、中途的更正和最后的决定都能按顺序读到。
 
-**[下载 v1.0.0 安装包（VSIX）](https://github.com/Clouds-Na/CodeBuddy-Session-Journal/releases/download/v1.0.0/codebuddy-session-journal-1.0.0.vsix)**　·　[所有版本](https://github.com/Clouds-Na/CodeBuddy-Session-Journal/releases)　·　[使用手册](使用手册.md)　·　[反馈问题](https://github.com/Clouds-Na/CodeBuddy-Session-Journal/issues)
+**[下载 v2.0.0 安装包（VSIX）](https://github.com/Clouds-Na/CodeBuddy-Session-Journal/releases/download/v2.0.0/codebuddy-session-journal-2.0.0.vsix)**　·　[所有版本](https://github.com/Clouds-Na/CodeBuddy-Session-Journal/releases)　·　[使用手册](使用手册.md)　·　[反馈问题](https://github.com/Clouds-Na/CodeBuddy-Session-Journal/issues)
 
 适用于 **CodeBuddy IDE 桌面版**，主要在 Windows 上开发和验证。个人开源项目，与 CodeBuddy 官方无隶属关系。
+
+## v2.0.0 新功能
+
+从一段对话 Fork 出多个方案后，可以分别保留完整记录，再把其中一个方案的新增内容交给另一个 AI。
+
+- **追溯分支**　预览里能看到每轮对话的来源。展开「关联会话」即可跳转到父、子或兄弟会话。
+- **按需导出**　可选仅本分支新增、仅继承内容、最近几轮或指定轮次，还能只保留用户发言。
+- **核对用量**　在分支中区分新增与继承消耗。查看项目用量时，同一调用在多个分支中的副本只计一次。
+
+[查看发布说明](https://github.com/Clouds-Na/CodeBuddy-Session-Journal/releases/tag/v2.0.0) · [与 v1.0.0 比较](https://github.com/Clouds-Na/CodeBuddy-Session-Journal/compare/v1.0.0...v2.0.0)
 
 ## 三步开始
 
 1. 下载上方的 `.vsix` 文件。普通用户无需下载源码，也无需安装 Node.js 或 Python。
 2. 在 CodeBuddy IDE 中按 `Ctrl + Shift + X` 打开扩展面板，点击 **… → 从 VSIX 安装**，选择下载的文件。如有提示，重新加载窗口。
 3. 打开一个受信任的本地项目，与 AI 完成一轮对话。回复结束后等约 5 秒，在左侧资源管理器展开 **会话日志**。
+
+**从 v1.0.0 升级**　直接安装新 VSIX，保留原有日志目录。继续对话后，插件会在下次有效同步时更新对应的未手改日志。若需要保留手写批注，请先另存副本。
 
 假如会话标题是「读书笔记」，项目里会出现两份文件。
 
@@ -52,7 +64,7 @@
 
 ## 选段导出
 
-单击「会话拾记 → 预览与导出当前会话」，或从历史会话进入预览。点击「提取用户发言」可一键复制全部提问。点击「自定义导出」可按最近 N 轮或连续区间筛选，再选择双方、仅用户或仅 AI，保留原轮号复制或另存为新文件。面板对最终 Markdown 粗估 Token，不代表实际计费。
+单击「会话拾记 → 预览与导出当前会话」，或从历史会话进入预览。点击「提取用户发言」可一键复制全部提问。点击「自定义导出」可按最近 N 轮或连续区间筛选，再选择双方、仅用户或仅 AI，保留原轮号复制或另存为新文件。分叉点已核实的会话还可以选择「仅继承内容」或「仅本分支新增」。面板对最终 Markdown 粗估 Token，不代表实际计费。
 
 ## 日常使用
 
@@ -89,6 +101,8 @@
 node --test tests/journal.test.js
 python -I -B build.py
 ```
+
+此版本的 GitHub 发布号为 `v2.0.0`，对应源码开发版本 `2.3.0`。要构建本次公开版，请在该标签下运行 `python -I -B build.py --release-version 2.0.0`。
 
 默认构建使用 `package.json` 的开发版本号，安装包生成在 `releases/`。GitHub 发布版独立编号。构建指定发布版本时，运行 `python -I -B build.py --release-version X.Y.Z`，将 X.Y.Z 替换为发布标签去掉 v 后的数字。产物写入 `releases/github/`，不会改动源码中的版本号。测试使用虚构会话与临时目录。源码位于 `src/`，打包脚本按白名单收录文件。
 
